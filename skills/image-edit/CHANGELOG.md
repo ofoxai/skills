@@ -2,6 +2,26 @@
 
 All notable changes to the **image-edit** skill. Versioning follows SemVer.
 
+## 1.1.3 — a second reference image is not a rejection
+
+**Documentation only. No question, default, prompt template or command in
+the worked examples changed.** This scenario still edits one picture.
+
+Three sentences said `ofox-image-core`'s script refuses `--image` together
+with `--image-url`, and told the caller to drop one of them. That was true
+through `ofox-image-core` 1.14.0 and is false in 1.15.0: repeating either
+flag sends another reference image, and argument order is the prompt's first
+image, then the second. The defaults table and the failure mode that said
+"exactly one input is allowed" now say that. The exit `1` row lists the
+limits `ofox-image-core` enforces (16 images, 15 MiB each, 50 MiB of local
+files together) so that a local rejection there is not mistaken for a
+network error; the numbers themselves, and the wire format, stay in
+`ofox-image-core` and are not restated as a second contract here.
+
+**What a caller has to do differently:** when the user supplies a second
+reference, repeat `--image` instead of dropping it. A one-image edit is the
+same command it was.
+
 ## 1.1.2 — the recovery command asked for the whole repo, and asked the agent to run it
 
 **Documentation only. No flag, price, prompt template or generation behaviour

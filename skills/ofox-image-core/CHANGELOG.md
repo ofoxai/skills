@@ -4,6 +4,71 @@ All notable changes to the **ofox-image-core** skill. Versioning follows SemVer.
 
 This file starts at 1.1.0; earlier versions predate it.
 
+## 1.15.0 — edit accepts several reference images, in argument order
+
+`edit --image` and `--image-url` are repeatable, and the order on the command
+line is the order on the wire. This belongs on the core `edit` command rather
+than in a second script: a wrapper that only posts `image[]` drops the model
+chain, the quote, the crop, and the `--extra-form` guards, and a caller who
+uses it is billed without the checks this file exists to keep.
+
+**What a caller has to do differently:**
+
+- **One image is unchanged.** The field is still `image` or `image_url`,
+  stdout is still `INPUT_IMAGE` / `INPUT_SIZE_ACTUAL` or
+  `INPUT_IMAGE_URL_BYTES`, and the estimate still matches a single-image
+  anchor. Do not change an existing one-image command.
+- **Passing both `--image` and `--image-url` used to exit 1.** It is now two
+  ordered inputs. `--image A.png --image-url U --image B.png` sends A, then
+  U, then B. Each path is its own `--image`; there is no comma-separated
+  form.
+- **A local path with a comma or a semicolon now uploads.** The upload
+  path is quoted for curl. Unquoted, a path with a comma failed with curl
+  exit 26 before any request, so the file was never sent and nothing was
+  billed; this affected one-image edits before this release too. A
+  request body for a plain path is unchanged.
+- **Two or more images use `image[]` and `image_url[]`, in that argument
+  order.** Repeating the singular field name is not the same request — a
+  second part with an owned name is one the server may keep only one of,
+  which would drop a reference without an error. The array names are the
+  multipart field names, not new flags.
+- **Only the two-local-file form is on record.** The one multi-image run
+  used two local files. `image_url[]` and a mix of local files and URLs
+  are built and ordered by the script and have not been run against Ofox.
+- **Refused locally, before any request** (exit 1): no image, more than 16
+  images, a local file at or over 15 MiB, or local files together at or over
+  50 MiB. URLs and `data:` URIs are not in that sum — their size is not known
+  until the server fetches them. These caps are the published limit and the
+  ones a local wrapper already enforced (the total was documented there and
+  not checked). This repo has not captured an Ofox 400 for exceeding them.
+  The checks are client-side because this endpoint renders and bills a
+  parameter it does not reject.
+- **More than one image is not priced from an anchor.** The dry run prints
+  exactly one `Estimated cost: cannot be predicted` line, does not read a
+  single-image anchor, and does not multiply one by the image count. That
+  multiplication under-quotes: each uploaded picture is billed as input
+  tokens, and a second picture larger than the first makes "the first
+  anchor, times N" further below the bill. The line names no token count and
+  no dollar amount, so it cannot be copied into a cost table. The one
+  two-image observation is in `references/pricing.md` and is **not** an
+  anchor — `edit_anchor_measurements` prices every row with a numeric
+  `output_tokens`, and filing the observation there would make it look like
+  one. The approval gate still waits for an explicit yes when the cost
+  cannot be predicted. The real bill is `EDIT_COST` after the run.
+- **Stdout is numbered only when there is more than one input:**
+  `INPUT_COUNT`, then `INPUT_IMAGE <i> <path>` and `INPUT_SIZE_ACTUAL <i>`,
+  or `INPUT_IMAGE_URL <i> BYTES <n>` (the URL body is not printed). The
+  unnumbered line is not also printed. `FORM_FIELDS` lists the names in send
+  order. The success note for that case says to compare every input in the
+  printed order: a swapped source is a successful edit of the wrong picture.
+- **`--extra-form` cannot set `image[]` or `image_url[]` either.** Those
+  names are owned by `--image` / `--image-url`, refused before the quote, for
+  the same reason `n` is: a second part after the estimate is a request that
+  does not match the price anyone approved.
+- **No sidecar.** 1.13.0 left a usage file as a separate design (filename,
+  schema, `--n > 1`). This release does not add one. A paid run's numbers
+  still exist only in the terminal; `tee` the log.
+
 ## 1.14.0 — the API key goes to one host, and neither escape hatch can reach past its own job
 
 Three guards, each narrowing a capability this script really had rather than

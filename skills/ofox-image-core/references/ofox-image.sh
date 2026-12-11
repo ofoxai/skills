@@ -131,19 +131,25 @@
 #
 # edit OPTIONS (POST /v1/images/edits — take an image you already have and
 # change it, rather than drawing a new one from the prompt alone):
-#   --image PATH         the image to edit, as a local file. This is the
-#                          primary input: it is measured working and needs no
-#                          hosting anywhere. png/jpeg/webp only — the API
-#                          enumerates exactly those three.
-#   --image-url URL      alternative to --image: a public URL, or a
-#                          data:image/...;base64,... URI. Confirmed accepted
-#                          at validation 2026-09-15 (a data: URI got past file
-#                          handling to model validation). The value is written
-#                          to a temp file and read back with curl's
-#                          -F "field=<file", never passed as a command-line
-#                          argument — a base64 data URI of any real photo
-#                          exceeds ARG_MAX and would die before the network.
-#                        Exactly one of --image / --image-url is required.
+#   --image PATH         repeatable. A local file to edit, or a reference
+#                          image the prompt names. The primary input: it is
+#                          measured working and needs no hosting. png/jpeg/webp
+#                          only — the API enumerates exactly those three.
+#                          One file sends the field `image`. Two or more send
+#                          `image[]`, in the order the flags were written.
+#                          Each path is one --image. There is no
+#                          comma-separated form. At most EDIT_MAX_IMAGES,
+#                          each under 15 MiB, together under 50 MiB.
+#   --image-url URL      repeatable, and it mixes with --image in argument
+#                          order. A public URL, or a data:image/...;base64,...
+#                          URI. Confirmed accepted at validation 2026-09-15
+#                          (a data: URI got past file handling to model
+#                          validation). The value is written to a temp file
+#                          and read back with curl's -F "field=<file", never
+#                          passed as a command-line argument — a base64 data
+#                          URI of any real photo exceeds ARG_MAX and would die
+#                          before the network. One URL sends `image_url`; two
+#                          or more inputs send `image_url[]`.
 #   --prompt TEXT        required BY THIS SCRIPT. Whether the API requires it
 #                          is untested and deliberately so: the only way to
 #                          find out is to send an edit without one, and on
@@ -184,8 +190,9 @@
 #   --extra-form K=V     optional, repeatable. Escape hatch for a multipart
 #                          field with no flag — and only for those. A KEY this
 #                          script already sets from a flag (image, image_url,
-#                          model, prompt, quality, size, n, output_format,
-#                          background) is refused, because a second part with
+#                          image[], image_url[], model, prompt, quality, size,
+#                          n, output_format, background) is refused, because a
+#                          second part with
 #                          the same name skips that flag's validation and is
 #                          added AFTER the estimate is computed: `--extra-form
 #                          "n=10"` used to quote one image and request ten.
@@ -200,7 +207,7 @@
 #                          value), which made this flag a way to upload any
 #                          file the user can read. Refused since 1.14.0; every
 #                          ordinary key=value pair is unaffected, and the
-#                          script's own -F "image=@PATH" comes from --image,
+#                          script's own -F "image=@\"PATH\"" comes from --image,
 #                          not from here. Every OTHER field this script sets
 #                          goes through curl's --form-string, which has no
 #                          such prefixes — so a --prompt that opens with '@'
@@ -384,6 +391,16 @@ EDITS_ENDPOINT="/v1/images/edits"
 # to. It is checked locally because the alternative is uploading a file that
 # was never going to work.
 EDIT_INPUT_FORMATS="png jpg jpeg webp"
+# Caps enforced before the request. This endpoint renders what it does not
+# reject, so a 17th image or an oversized upload is a bill, not a free 400.
+# 16 and 15 MiB match the published edit limit and the local wrapper that
+# already used them. 50 MiB is the request total that wrapper's README named
+# and its script did not check. URLs are not in the total: their bytes are
+# not known until the server fetches them. This repo has not captured an
+# Ofox rejection for exceeding any of the three.
+EDIT_MAX_IMAGES=16
+EDIT_MAX_IMAGE_BYTES=$((15 * 1048576))
+EDIT_MAX_TOTAL_BYTES=$((50 * 1048576))
 
 # --quality is a PER-MODEL enum, and VALID_QUALITIES above is the union of
 # every value any model takes. Validating only against the union is what let
@@ -1363,10 +1380,21 @@ print_edit_estimate() {
   # $1 = model id, $2 = image count (n), $3 = the --quality this request will
   # send ("" when omitted, which lets the server default apply),
   # $4 = the input image's measured WxH, or "" when it could not be measured.
+  # $5 = how many input images this request uploads (default 1).
   #
   # Same contract as print_estimate: ALWAYS exactly one "Estimated cost:" line,
   # because an agent can relay a number or the words "cannot be predicted" but
   # cannot notice a line that was never printed.
+  #
+  # More than one input image cannot be priced from the anchors this function
+  # reads. Every edit anchor is one picture. Quoting the first picture's
+  # anchor, or multiplying the dearest anchor by the image count, under-quotes
+  # a request whose second picture is larger than the first — the uploaded
+  # pictures are billed as input tokens, and one two-image run already spent
+  # twice the image tokens of one picture of the same size. The message below
+  # names no token count and no dollar figure on purpose: a number here is a
+  # number an agent lifts into a cost table. The evidence lives in
+  # references/pricing.md, which this line points at.
   #
   # An edit's estimate is weaker than a generation's, and the wording says so
   # rather than hiding it. A generation anchor is valid for a (quality, size)
@@ -1377,7 +1405,13 @@ print_edit_estimate() {
   # labelling it one would repeat the mistake that got a 0.6-cent quote
   # approved for a 15.4-cent frame.
   local model="$1" count="${2:-1}" req_q="${3:-}" in_size="${4:-}"
+  local inputs="${5:-1}"
   local rate rate_img per_image total tail
+
+  if [ "${inputs:-1}" -gt 1 ] 2>/dev/null; then
+    echo "Estimated cost: cannot be predicted for a request that uploads $inputs images. Every edit anchor is a single-image measurement, and quoting one of them — or multiplying it by the number of images — would under-quote, because each uploaded picture is billed as input tokens and nothing on record bounds more than one picture. Say so plainly; do not substitute a single-image figure. The real bill is the EDIT_COST line after the run. See references/pricing.md." >&2
+    return 0
+  fi
   local best="" best_tokens=-1 best_cost=-1 points=0 exact="" bound=""
   local m_out m_in m_insize m_q m_date m_cost measurements
   local a_out a_in a_insize a_q a_date
@@ -1543,7 +1577,9 @@ decode, save; no job id, no polling).
 
 generate draws a new image from text. edit changes an image you already have
 (POST /v1/images/edits, multipart) — pass the file with --image and say what
-to change with --prompt. Not every model can edit: 'models --endpoint edits'
+to change with --prompt. Repeat --image or --image-url to send more than one
+reference image; argument order is the prompt's first image, then the second.
+Not every model can edit: 'models --endpoint edits'
 lists the ones that can, read live from the catalog.
 
 --model is optional: omit it (or pass "auto") to use the first available
@@ -2422,14 +2458,65 @@ cmd_generate() {
 # the button, which is 1.1% of the frame and accounted for 58% of all
 # substantially changed pixels. A text-to-image generation from that prompt
 # could not have reproduced that text. It edits the image.
+#
+# More than one input image (1.15.0): --image and --image-url are repeatable
+# and kept in argument order. One input still sends the field name `image` or
+# `image_url`, which is the wire format every measured single-image edit used.
+# Two or more send `image[]` / `image_url[]`, which is the array form a
+# two-image edit was verified with. Repeating the singular field name is not
+# the same thing: a second part with an owned name is one the server may keep
+# only one of, which would silently drop a reference image.
 # ---------------------------------------------------------------------------
+
+# Temp files that hold --image-url values, so a data: URI never sits on the
+# command line. url_files is local to cmd_edit; this reads it by dynamic scope.
+cleanup_edit_url_files() {
+  local f
+  for f in ${url_files+"${url_files[@]}"}; do
+    rm -f "$f"
+  done
+}
+
+# Stdout report of the inputs. One input keeps the 1.14.0 lines exactly
+# (INPUT_IMAGE <path> / INPUT_SIZE_ACTUAL <WxH>, or INPUT_IMAGE_URL_BYTES <n>).
+# Two or more are numbered from 1 in argument order, and the unnumbered line
+# is not also printed. URLs are reported by length only — a data: URI is the
+# picture, and it does not belong on a line an agent will paste into chat.
+print_edit_input_lines() {
+  local n="${#input_kinds[@]}"
+  local i kind val measured
+  if [ "$n" -le 1 ]; then
+    if [ "${input_kinds[0]:-}" = "file" ]; then
+      echo "INPUT_IMAGE ${input_values[0]}"
+      measured="$(measure_image_file "${input_values[0]}")" || measured=""
+      [ -n "$measured" ] && echo "INPUT_SIZE_ACTUAL $measured"
+    elif [ "${input_kinds[0]:-}" = "url" ]; then
+      echo "INPUT_IMAGE_URL_BYTES ${#input_values[0]}"
+    fi
+    return 0
+  fi
+  echo "INPUT_COUNT $n"
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    kind="${input_kinds[$i]}"
+    val="${input_values[$i]}"
+    if [ "$kind" = "file" ]; then
+      echo "INPUT_IMAGE $((i + 1)) $val"
+      measured="$(measure_image_file "$val")" || measured=""
+      [ -n "$measured" ] && echo "INPUT_SIZE_ACTUAL $((i + 1)) $measured"
+    else
+      echo "INPUT_IMAGE_URL $((i + 1)) BYTES ${#val}"
+    fi
+    i=$((i + 1))
+  done
+}
 
 cmd_edit() {
   if ! check_curl_jq; then return 2; fi
 
   local model=""
-  local image=""
-  local image_url=""
+  local -a input_kinds=()
+  local -a input_values=()
   local prompt=""
   local quality=""
   local size=""
@@ -2467,8 +2554,8 @@ cmd_edit() {
     esac
     case "$key" in
       --model) model="$val" ;;
-      --image) image="$val" ;;
-      --image-url) image_url="$val" ;;
+      --image) input_kinds+=("file"); input_values+=("$val") ;;
+      --image-url) input_kinds+=("url"); input_values+=("$val") ;;
       --prompt) prompt="$val" ;;
       --quality) quality="$val" ;;
       --size) size="$val" ;;
@@ -2489,50 +2576,74 @@ cmd_edit() {
 
   [ -n "$dry_run" ] && DRY_RUN_ACTIVE=1
 
-  # --- the input image ---
-  if [ -n "$image" ] && [ -n "$image_url" ]; then
-    echo "ERROR: pass --image or --image-url, not both." >&2
-    return 1
-  fi
-  if [ -z "$image" ] && [ -z "$image_url" ]; then
+  # --- the input images, in argument order ---
+  # One flag is not "the" input any more. --image and --image-url both append,
+  # and a later one does not replace an earlier one. Mixing them is two
+  # references, not a conflict: the prompt's "first image" is whichever flag
+  # came first.
+  local input_count="${#input_kinds[@]}"
+  if [ "$input_count" -eq 0 ]; then
     echo "ERROR: an input image is required — pass --image PATH (a local file, the primary path) or --image-url URL." >&2
+    echo "  Repeat either flag for more than one reference image. Argument order is the prompt's first image, second image, and so on." >&2
     echo "  The API says the same thing if you don't: 'at least one image or image_url is required'." >&2
     return 1
   fi
+  if [ "$input_count" -gt "$EDIT_MAX_IMAGES" ]; then
+    echo "ERROR: $input_count input images given; this endpoint takes at most $EDIT_MAX_IMAGES." >&2
+    echo "  That cap is the published limit. This repo has not captured an Ofox rejection for a larger set, and this endpoint renders what it does not reject, so the extra images are refused here." >&2
+    return 1
+  fi
 
-  local image_ext=""
-  if [ -n "$image" ]; then
-    if [ ! -f "$image" ]; then
-      echo "ERROR: --image '$image' is not a file that exists." >&2
-      return 1
+  local i kind val image_ext image_dir image_base bytes total_bytes=0
+  i=0
+  while [ "$i" -lt "$input_count" ]; do
+    kind="${input_kinds[$i]}"
+    val="${input_values[$i]}"
+    if [ "$kind" = "file" ]; then
+      if [ ! -f "$val" ]; then
+        echo "ERROR: --image '$val' is not a file that exists." >&2
+        return 1
+      fi
+      if [ ! -r "$val" ]; then
+        echo "ERROR: --image '$val' exists but cannot be read (permissions)." >&2
+        return 1
+      fi
+      if [ ! -s "$val" ]; then
+        echo "ERROR: --image '$val' is empty." >&2
+        return 1
+      fi
+      # Absolute, like every path this script reports. INPUT_IMAGE is printed
+      # next to IMAGE_PATH so the two can be compared, and a relative path is
+      # only resolvable from whatever directory the caller happened to be in.
+      image_dir="$(cd "$(dirname "$val")" 2>/dev/null && pwd)" || image_dir=""
+      image_base="$(basename "$val")"
+      [ -n "$image_dir" ] && val="${image_dir%/}/$image_base"
+      input_values[$i]="$val"
+      # Extension check against the set the API enumerated in its own refusal.
+      # Cheap, and it turns "upload 4MB then get told no" into an instant local
+      # error. It is a format check only — the API reads the real mimetype and
+      # has the final say, so a correctly-named file with the wrong bytes still
+      # comes back as invalid_request_error (free, nothing rendered).
+      image_ext="${val##*.}"
+      image_ext="$(printf '%s' "$image_ext" | tr '[:upper:]' '[:lower:]')"
+      if ! list_contains "$image_ext" "$EDIT_INPUT_FORMATS"; then
+        echo "ERROR: --image '$val' does not look like a supported format. This endpoint enumerates exactly three: image/jpeg, image/png, image/webp (so .$EDIT_INPUT_FORMATS)." >&2
+        echo "  That list is the API's own wording from a real rejection, not a guess. Convert the file first, e.g. 'ffmpeg -i in.gif out.png'." >&2
+        return 1
+      fi
+      bytes=$(wc -c <"$val" | tr -d ' ')
+      if [ "$bytes" -ge "$EDIT_MAX_IMAGE_BYTES" ]; then
+        echo "ERROR: --image '$val' is ${bytes} bytes, at or over the 15 MiB per-image limit." >&2
+        return 1
+      fi
+      total_bytes=$((total_bytes + bytes))
     fi
-    if [ ! -r "$image" ]; then
-      echo "ERROR: --image '$image' exists but cannot be read (permissions)." >&2
-      return 1
-    fi
-    if [ ! -s "$image" ]; then
-      echo "ERROR: --image '$image' is empty." >&2
-      return 1
-    fi
-    # Absolute, like every path this script reports. INPUT_IMAGE is printed
-    # next to IMAGE_PATH so the two can be compared, and a relative path is
-    # only resolvable from whatever directory the caller happened to be in.
-    local image_dir image_base
-    image_dir="$(cd "$(dirname "$image")" 2>/dev/null && pwd)" || image_dir=""
-    image_base="$(basename "$image")"
-    [ -n "$image_dir" ] && image="${image_dir%/}/$image_base"
-    # Extension check against the set the API enumerated in its own refusal.
-    # Cheap, and it turns "upload 4MB then get told no" into an instant local
-    # error. It is a format check only — the API reads the real mimetype and
-    # has the final say, so a correctly-named file with the wrong bytes still
-    # comes back as invalid_request_error (free, nothing rendered).
-    image_ext="${image##*.}"
-    image_ext="$(printf '%s' "$image_ext" | tr '[:upper:]' '[:lower:]')"
-    if ! list_contains "$image_ext" "$EDIT_INPUT_FORMATS"; then
-      echo "ERROR: --image '$image' does not look like a supported format. This endpoint enumerates exactly three: image/jpeg, image/png, image/webp (so .$EDIT_INPUT_FORMATS)." >&2
-      echo "  That list is the API's own wording from a real rejection, not a guess. Convert the file first, e.g. 'ffmpeg -i in.gif out.png'." >&2
-      return 1
-    fi
+    i=$((i + 1))
+  done
+  if [ "$total_bytes" -ge "$EDIT_MAX_TOTAL_BYTES" ]; then
+    echo "ERROR: the local input images total ${total_bytes} bytes, at or over the 50 MiB request limit." >&2
+    echo "  URLs are not included in this sum: their size is not known until the server fetches them." >&2
+    return 1
   fi
 
   # --- the model, resolved against the EDITS endpoint ---
@@ -2670,7 +2781,7 @@ cmd_edit() {
     # cmd_generate above. Keep the two lists in step with what each path
     # actually sends.
     case "${form_item%%=*}" in
-      ''|image|image_url|model|prompt|quality|size|n|output_format|background)
+      ''|image|image_url|"image[]"|"image_url[]"|model|prompt|quality|size|n|output_format|background)
         echo "ERROR: --extra-form '${form_item%%=*}' collides with a field this script sets from a flag. Use the flag: --model, --prompt, --quality, --size, --n, --output-format, --background, --image/--image-url." >&2
         echo "A second multipart part with the same name skips that flag's validation and is added after the cost estimate is computed, so this would send a request that does not match the price anyone approved — '--extra-form \"n=10\"' quoted one image and asked for ten." >&2
         return 1
@@ -2684,7 +2795,8 @@ cmd_edit() {
     # at. The field itself stays available; only the two curl prefixes are
     # refused, so every ordinary key=value pair is untouched.
     #
-    # The script's own -F "image=@$image" / -F "image_url=<$url_file" are
+    # The script's own -F "image=@\"PATH\"" / -F "image[]=@\"PATH\"" /
+    # -F "image_url=<TEMPFILE" / -F "image_url[]=<TEMPFILE" are
     # built from --image / --image-url, which are validated paths this
     # function chose. They do not come through here.
     case "${form_item#*=}" in
@@ -2761,7 +2873,9 @@ cmd_edit() {
   # curl argument pairs, built once and used by both --dry-run (to print) and
   # the real call (to send). Two spellings matter here and are not
   # interchangeable:
-  #   -F "image=@PATH"        attach the file at PATH as an upload
+  #   -F "image=@\"PATH\""    attach the file at PATH as an upload (the
+  #                          filename is quoted so a comma or a semicolon
+  #                          in the path is not read as curl syntax)
   #   -F "image_url=<PATH"    read the FIELD VALUE out of PATH
   # The second is what keeps a data: URI off the command line. A base64 data
   # URI of any real photo runs past this machine's ARG_MAX (1,048,576 bytes)
@@ -2781,19 +2895,50 @@ cmd_edit() {
   # `--extra-form` keeps plain `-F` on purpose: its values are screened above,
   # and moving it to --form-string would make that screen unfalsifiable while
   # quietly re-opening the '@path' spelling this version refuses (ADR D1).
+  # One input keeps the singular field names every measured edit used.
+  # Two or more use the array names, in argument order. The literals below
+  # are what references/test/keyguard.test.sh extracts; a field built only
+  # inside a variable would drop out of that list and out of the guard.
   local -a form=()
-  local url_file=""
-  if [ -n "$image" ]; then
-    form+=(-F "image=@$image")
-  else
-    url_file="$(mktemp "${TMPDIR:-/tmp}/ofox-edit-url.XXXXXX")" || url_file=""
-    if [ -z "$url_file" ]; then
-      echo "ERROR: could not create a temp file to hold --image-url." >&2
-      return 4
+  local -a url_files=()
+  local tmpf
+  i=0
+  while [ "$i" -lt "$input_count" ]; do
+    kind="${input_kinds[$i]}"
+    val="${input_values[$i]}"
+    if [ "$kind" = "file" ]; then
+      # The filename is quoted for curl. Unquoted, -F "image=@PATH" treats a
+      # comma or a semicolon in PATH as curl syntax: a path with a comma
+      # dies with curl exit 26 before any request, and an unquoted
+      # ";something" makes curl refuse the option outright.
+      # Measured on curl 8.7.1 against a local listener: with the quotes
+      # the request body is identical to the unquoted one for a plain
+      # path, and a comma, a semicolon, a double quote and a backslash in
+      # the name all reach the server as part of the name.
+      # The form test extracts these literals; keep the field names as they
+      # are written here.
+      if [ "$input_count" -eq 1 ]; then
+        form+=(-F "image=@\"$val\"")
+      else
+        form+=(-F "image[]=@\"$val\"")
+      fi
+    else
+      tmpf="$(mktemp "${TMPDIR:-/tmp}/ofox-edit-url.XXXXXX")" || tmpf=""
+      if [ -z "$tmpf" ]; then
+        cleanup_edit_url_files
+        echo "ERROR: could not create a temp file to hold --image-url." >&2
+        return 4
+      fi
+      printf '%s' "$val" >"$tmpf"
+      url_files+=("$tmpf")
+      if [ "$input_count" -eq 1 ]; then
+        form+=(-F "image_url=<$tmpf")
+      else
+        form+=(-F "image_url[]=<$tmpf")
+      fi
     fi
-    printf '%s' "$image_url" >"$url_file"
-    form+=(-F "image_url=<$url_file")
-  fi
+    i=$((i + 1))
+  done
   form+=(--form-string "model=$model")
   form+=(--form-string "prompt=$prompt")
   [ -n "$quality" ] && form+=(--form-string "quality=$quality")
@@ -2808,26 +2953,23 @@ cmd_edit() {
   # Measure the input so the estimate can say whether the anchor's input size
   # matches this request's. Best-effort: a missing ffprobe must not block an
   # edit, since no target was asked for (CONTRIBUTING rule 6, fail open).
+  # A single local file is the only input an anchor can be matched to.
+  # Several pictures, or a URL whose pixels we cannot see, are not.
   local input_measured=""
-  if [ -n "$image" ]; then
-    input_measured="$(measure_image_file "$image")" || input_measured=""
+  if [ "$input_count" -eq 1 ] && [ "${input_kinds[0]}" = "file" ]; then
+    input_measured="$(measure_image_file "${input_values[0]}")" || input_measured=""
   fi
 
-  print_edit_estimate "$model" "${n:-1}" "$quality" "$input_measured"
+  print_edit_estimate "$model" "${n:-1}" "$quality" "$input_measured" "$input_count"
 
   if [ -n "$dry_run" ]; then
-    [ -n "$url_file" ] && rm -f "$url_file"
+    cleanup_edit_url_files
     echo "DRY RUN — nothing was submitted and nothing was billed." >&2
     echo "Re-run without --dry-run to edit." >&2
     echo "STATUS dry_run"
     echo "MODEL $model"
     echo "ENDPOINT $EDITS_ENDPOINT"
-    if [ -n "$image" ]; then
-      echo "INPUT_IMAGE $image"
-      [ -n "$input_measured" ] && echo "INPUT_SIZE_ACTUAL $input_measured"
-    else
-      echo "INPUT_IMAGE_URL_BYTES ${#image_url}"
-    fi
+    print_edit_input_lines
     [ -n "$quality" ] && echo "QUALITY $quality"
     [ -n "$size" ] && echo "SIZE $size"
     echo "N ${n:-1}"
@@ -2858,7 +3000,7 @@ cmd_edit() {
 
   # --- the one and only network call ---
 
-  echo "Requesting image edit from Ofox (model=$model)..." >&2
+  echo "Requesting image edit from Ofox (model=$model, $input_count input image(s))..." >&2
   local tmp_body http_code curl_rc body
   tmp_body=$(mktemp)
   http_code=$(curl -sS -o "$tmp_body" -w '%{http_code}' \
@@ -2869,7 +3011,7 @@ cmd_edit() {
   curl_rc=$?
   body=$(cat "$tmp_body")
   rm -f "$tmp_body"
-  [ -n "$url_file" ] && rm -f "$url_file"
+  cleanup_edit_url_files
 
   if [ "$curl_rc" -ne 0 ]; then
     echo "ERROR: could not reach the Ofox API (curl exit $curl_rc) — no HTTP response was received at all." >&2
@@ -2995,8 +3137,7 @@ cmd_edit() {
   # decides whether an edit worked is "how does this compare with the input",
   # and an agent that has to go and find the input is an agent that will
   # answer from STATUS completed instead.
-  [ -n "$image" ] && echo "INPUT_IMAGE $image"
-  [ -n "$input_measured" ] && echo "INPUT_SIZE_ACTUAL $input_measured"
+  print_edit_input_lines
   echo "MODEL $resp_model"
   echo "MODEL_SOURCE $RESPONSE_MODEL_SOURCE"
   if [ "$resp_model" != "$model" ]; then
@@ -3042,7 +3183,11 @@ cmd_edit() {
   # An edit that ran is not an edit that edited. The endpoint could in
   # principle have ignored the upload and rendered the prompt, and STATUS
   # completed cannot tell those apart — only the artifact can.
-  echo "NOTE: verify the result against the input before delivering it. Open both and check that what you did NOT ask to change is unchanged; a job that completes proves the request was accepted, not that the image was edited rather than redrawn." >&2
+  if [ "$input_count" -gt 1 ]; then
+    echo "NOTE: verify the result against every input, in the order printed above. That order is what the prompt's first image and second image refer to. A swapped source is a successful edit of the wrong picture; a job that completes proves the request was accepted, not that the edit landed on the image you meant." >&2
+  else
+    echo "NOTE: verify the result against the input before delivering it. Open both and check that what you did NOT ask to change is unchanged; a job that completes proves the request was accepted, not that the image was edited rather than redrawn." >&2
+  fi
   return 0
 }
 

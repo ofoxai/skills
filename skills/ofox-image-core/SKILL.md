@@ -1,12 +1,12 @@
 ---
 name: ofox-image-core
-description: Requires OFOX_API_KEY — create one at https://app.ofox.ai. Shared execution layer for the Ofox image API (api.ofox.ai) — validates parameters client-side, sends one synchronous request, base64-decodes the result, saves it to a file, and reports the real usage token counts and the computed dollar cost. Does both text-to-image (generate) and editing an existing image you supply as a local file (edit — change the background, recolour an element, alter a product photo, while leaving the rest of the picture intact). This is a library skill, not a standalone user-facing one — it is meant to be invoked by scenario skills that build model/prompt/size choices for a specific use case and then call into this skill's script rather than re-implementing the API calls — image-edit owns "change this image so that...", product-image owns a set of product images to choose between, and seedance-anime-drama owns character images for a video pipeline. Load this skill directly only when a user explicitly names the Ofox image API, asks to call it with specific low-level parameters, asks to debug a failed Ofox image request, or wants a plain "generate an image of..." from text — which is the one common case no scenario skill covers.
+description: Requires OFOX_API_KEY — create one at https://app.ofox.ai. Shared execution layer for the Ofox image API (api.ofox.ai) — validates parameters client-side, sends one synchronous request, base64-decodes the result, saves it to a file, and reports the real usage token counts and the computed dollar cost. Does both text-to-image (generate) and editing an existing image you supply as a local file (edit — change the background, recolour an element, alter a product photo, while leaving the rest of the picture intact). Repeat --image or --image-url to send several reference images in argument order. This is a library skill, not a standalone user-facing one — it is meant to be invoked by scenario skills that build model/prompt/size choices for a specific use case and then call into this skill's script rather than re-implementing the API calls — image-edit owns "change this image so that...", product-image owns a set of product images to choose between, and seedance-anime-drama owns character images for a video pipeline. Load this skill directly only when a user explicitly names the Ofox image API, asks to call it with specific low-level parameters, asks to debug a failed Ofox image request, or wants a plain "generate an image of..." from text — which is the one common case no scenario skill covers.
 license: MIT
-version: "1.14.0"
+version: "1.15.0"
 homepage: https://github.com/ofoxai/skills/tree/main/skills/ofox-image-core
 metadata:
   author: ofoxai
-  version: "1.14.0"
+  version: "1.15.0"
   openclaw:
     requires:
       env: [OFOX_API_KEY]
@@ -53,7 +53,8 @@ happened" recovery path if a request goes wrong mid-flight.
 - **Neither escape hatch can set a field that has a flag.** `--extra-json`
   (generate) and `--extra-form` (edit) are both refused for `model`, `prompt`,
   `quality`, `size`, `n`, `output_format`, `background` — and `--extra-form`
-  for `image`/`image_url` too. Those are validated per model and priced
+  for `image`, `image_url`, `image[]` and `image_url[]` too. Those are
+  validated per model and priced
   *before* the hatch is applied, so a value arriving that way would change
   what is billed after the quote the user approved: `--extra-form "n=10"`
   printed `N 1` and asked for ten images. Pass them as flags.
@@ -640,8 +641,54 @@ A local file is the primary input and needs no hosting. `--image-url` takes a
 public URL or a `data:` URI if you have one, but nothing requires you to put
 the picture on the internet first.
 
-Output is the same shape as `generate`, plus the input echoed back for
-comparison and the token line that has no `generate` equivalent:
+**One image is the usual call, and its command does not change.** Repeat
+`--image` or `--image-url` when the prompt names more than one picture.
+Argument order is the prompt's first image, second image, and so on:
+`--image A.png --image-url U --image B.png` sends A, then U, then B. Each
+path is its own `--image`; there is no comma-separated form.
+
+One input still sends the field `image` or `image_url`, which is the wire
+format every measured single-image edit used. Two or more send `image[]` and
+`image_url[]` in that same order. Repeating the singular field name is not
+the same request: a second part with an owned name is one the server may keep
+only one of, and the other reference would be dropped without an error.
+
+The only multi-image run on record used two local files. A URL in a
+multi-image request, including `image_url[]` and a mix of local files and
+URLs, is built and ordered by the script but has not been run against Ofox.
+Dry-run it first and treat the first real run as unverified.
+
+Refused locally, before any request, exit `1`:
+
+- no input at all;
+- more than 16 images. 16 is the published limit. This repo has not captured
+  an Ofox rejection for a larger set, and this endpoint renders what it does
+  not reject, so the extra images are refused here;
+- a local file at or over 15 MiB;
+- local files together at or over 50 MiB. URLs and `data:` URIs are not in
+  that sum — their size is not known until the server fetches them.
+
+**More than one input image cannot be priced from the anchors.** `--dry-run`
+prints exactly one `Estimated cost: cannot be predicted ...` line and returns
+before it reads a single-image anchor. Do not match the first picture, and do
+not multiply a single-image figure by the count: each uploaded picture is
+billed as input tokens, and a second picture larger than the first makes that
+product an under-quote. Relay the sentence, put "cannot be predicted" in the
+cost column, and still wait for a yes. The real bill is the `EDIT_COST` line
+after the run. The one two-image observation on record is in
+`references/pricing.md`, and it is not an anchor — nothing in that line is a
+number to copy into a table.
+
+A single image's stdout is unchanged from 1.14.0: `INPUT_IMAGE` and
+`INPUT_SIZE_ACTUAL`, or `INPUT_IMAGE_URL_BYTES`. Two or more print
+`INPUT_COUNT`, then one numbered line per input (`INPUT_IMAGE <i>`,
+`INPUT_SIZE_ACTUAL <i>`, `INPUT_IMAGE_URL <i> BYTES`) and do not also print
+the unnumbered line. `FORM_FIELDS` lists the field names in send order. On
+success, compare the result against every input in that order. A swapped
+source is a successful edit of the wrong picture.
+
+Output for one image is the same shape as `generate`, plus the input echoed
+back for comparison and the token line that has no `generate` equivalent:
 
 ```
 STATUS completed

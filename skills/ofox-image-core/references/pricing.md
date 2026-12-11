@@ -516,3 +516,31 @@ The 1792x1008 point extends that in the other direction without making it
 linear: **4.4x the pixels of 854x480 bought 2.6x the image tokens** (1508
 against 576), 1.6 cents against 1.4. So the lever is real at both ends and the
 ratio is not quotable at either.
+
+### More than one input image is not an anchor
+
+One run, 2026-12-10, `openai/gpt-image-2`, quality `low`, two local 320x180
+images, HTTP 200, output 1672x941. The response reported 512 input tokens,
+of which 480 were image tokens and 32 were text tokens, and 129 output
+tokens. A single 320x180 input of the same model and quality is anchored at
+240 image tokens and 129 output tokens, so the image-token count was twice
+the single-image anchor and the output-token count did not move. The second
+image's colour was the one that landed where the prompt placed the second
+image, which is why argument order is the contract for that call.
+
+**This row is not in `edit_anchors` and not in `additional_measurements`.**
+`edit_anchor_measurements` prices every entry that carries a numeric
+`output_tokens`. Filing the run there would make a two-image observation look
+like a single-image anchor. It is also not a formula. An earlier "about half"
+reading of output tokens against image tokens was withdrawn once a third
+sample broke it; one sample in which the output count did not grow with the
+number of pictures is the same shape of mistake, and it is not implemented.
+
+What the sample is enough for: quoting a single-image anchor for this
+request, or multiplying that anchor by the number of images, under-quotes.
+Each uploaded picture is billed as input tokens. A second picture at
+1792x1008 would make "the first picture's anchor, times two" further below
+the bill. `print_edit_estimate` therefore prints `cannot be predicted` for
+any edit that uploads more than one image, names no token count and no dollar
+amount on that line, and returns before it reads an anchor. The real bill is
+`EDIT_COST` after the run.
