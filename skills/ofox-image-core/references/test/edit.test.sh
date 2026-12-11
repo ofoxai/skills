@@ -95,8 +95,23 @@ expect_reject() {
     FAIL=$((FAIL + 1))
     return
   fi
+  if printf '%s' "$out" | grep -q 'Estimated cost:' ||
+    printf '%s' "$out" | grep -q 'Requesting image edit'; then
+    printf 'FAIL  %s\n      exit 1, but a quote or a request was started\n      output: %s\n' \
+      "$desc" "$(printf '%s' "$out" | head -3 | tr '\n' ' ')"
+    FAIL=$((FAIL + 1))
+    return
+  fi
   printf 'ok    %s\n' "$desc"
   PASS=$((PASS + 1))
+}
+
+# Same contract as expect_reject, and also that the refusal is above both the
+# quote and the network call. A size check that ran after print_edit_estimate
+# would still exit 1, and the user would have been shown a price for a request
+# the script then refuses to send.
+expect_local_reject() {
+  expect_reject "$@"
 }
 
 ok() {
@@ -184,8 +199,9 @@ expect_reject "not a file that exists" "a path that does not exist is rejected" 
   --image "$WORK/nope.png" --prompt "make it blue"
 expect_reject "supported format" "an unsupported input format is rejected locally" -- \
   --image "$NOTIMG" --prompt "make it blue"
-expect_reject "not both" "--image and --image-url together is rejected" -- \
-  --image "$IMG" --image-url "https://example.com/a.png" --prompt "make it blue"
+# Through 1.14.0 these two flags together were a rejection. 1.15.0 keeps both,
+# in argument order. The wire-format assertions for that are in the section
+# below; this line only records that the old refusal is gone.
 expect_reject "prompt is required" "--prompt is required" -- \
   --image "$IMG"
 
@@ -316,6 +332,136 @@ if printf '%s' "$out" | grep -q 'mask_hint=none'; then
   bad "FORM_FIELDS must list field names, never their values" ""
 else
   ok "FORM_FIELDS lists names only, so a passthrough value cannot leak"
+fi
+
+echo
+echo "=== Several reference images stay in argument order, and one image does not change ==="
+# One image keeps the singular field and the single-image quote. The space
+# after `image` is the assertion: `image[]` must not match it.
+out=$(bash "$TARGET" edit --image "$IMG" --prompt x --model openai/gpt-image-2 --dry-run 2>&1)
+if [ $? -eq 0 ] && printf '%s' "$out" | grep -q '^FORM_FIELDS image '; then
+  ok "one local file still sends the singular field name"
+else
+  bad "one image must keep FORM_FIELDS starting 'image '" "$(printf '%s' "$out" | grep '^FORM_FIELDS' | head -1)"
+fi
+if printf '%s' "$out" | grep -q '^INPUT_COUNT'; then
+  bad "one image must not print INPUT_COUNT" "$(printf '%s' "$out" | grep '^INPUT_' | tr '\n' ' ')"
+elif printf '%s' "$out" | grep -q '^INPUT_IMAGE /'; then
+  ok "one image still prints the unnumbered INPUT_IMAGE line"
+else
+  bad "one image must print INPUT_IMAGE <absolute path>" "$(printf '%s' "$out" | grep '^INPUT_' | tr '\n' ' ')"
+fi
+est=$(printf '%s' "$out" | grep 'Estimated cost:')
+if printf '%s' "$est" | grep -q 'ROUGH' && ! printf '%s' "$est" | grep -q 'cannot be predicted'; then
+  ok "one image is still quoted from a single-image anchor"
+else
+  bad "one image must quote ROUGH, not 'cannot be predicted'" "$est"
+fi
+
+# Two local files: array field names, numbered stdout, no single-image quote.
+IMG2="$WORK/second.png"
+cp "$IMG" "$IMG2"
+out=$(bash "$TARGET" edit --image "$IMG" --image "$IMG2" --prompt x \
+  --model openai/gpt-image-2 --dry-run 2>&1)
+code=$?
+fields=$(printf '%s' "$out" | grep '^FORM_FIELDS' | head -1)
+if [ "$code" -eq 0 ] && printf '%s' "$fields" | grep -q '^FORM_FIELDS image\[\] image\[\]'; then
+  ok "two local files send image[] image[] in order"
+else
+  bad "two local files must start FORM_FIELDS with image[] image[]" "exit $code $fields"
+fi
+if printf '%s' "$out" | grep -q '^INPUT_COUNT 2' &&
+  printf '%s' "$out" | grep -q '^INPUT_IMAGE 1 /' &&
+  printf '%s' "$out" | grep -q '^INPUT_IMAGE 2 /' &&
+  ! printf '%s' "$out" | grep -q '^INPUT_IMAGE /'; then
+  ok "two images print INPUT_COUNT and numbered paths, not the unnumbered line"
+else
+  bad "two-image stdout must be numbered and only numbered" "$(printf '%s' "$out" | grep '^INPUT_' | tr '\n' ' ')"
+fi
+est=$(printf '%s' "$out" | grep 'Estimated cost:')
+n_est=$(printf '%s' "$est" | grep -c .)
+if [ "$n_est" -eq 1 ] && printf '%s' "$est" | grep -q 'cannot be predicted' &&
+  ! printf '%s' "$est" | grep -q 'ROUGH' && ! printf '%s' "$est" | grep -q '~\$'; then
+  ok "two images print one cannot-be-predicted line, with no anchor and no dollar figure"
+else
+  bad "two images must not be quoted from a single-image anchor" "$est"
+fi
+
+# Argument order, including a URL between two files. The URL body must not
+# be printed: a data: URI is the picture.
+ORDER_URL="https://example.com/ordered-second-ref.png"
+out=$(bash "$TARGET" edit --image "$IMG" --image-url "$ORDER_URL" --image "$IMG2" \
+  --prompt x --model openai/gpt-image-2 --dry-run 2>&1)
+code=$?
+fields=$(printf '%s' "$out" | grep '^FORM_FIELDS' | head -1)
+if [ "$code" -eq 0 ] && printf '%s' "$fields" | grep -q '^FORM_FIELDS image\[\] image_url\[\] image\[\]'; then
+  ok "interleaved --image / --image-url / --image keeps argument order"
+else
+  bad "field order must be image[] image_url[] image[]" "exit $code $fields"
+fi
+if printf '%s' "$out" | grep -q '^INPUT_COUNT 3' &&
+  printf '%s' "$out" | grep -q '^INPUT_IMAGE_URL 2 BYTES ' &&
+  ! printf '%s' "$out" | grep -q "$ORDER_URL"; then
+  ok "a URL input is reported by length, and the URL body is not printed"
+else
+  bad "the URL body leaked, or the count/order lines are wrong" "$(printf '%s' "$out" | grep -E '^INPUT_|FORM_FIELDS' | tr '\n' ' ')"
+fi
+
+# Local refusals, all before a quote and before a request. The per-file cap
+# fires before the total, so the 50 MiB case is four files under 15 MiB whose
+# sum crosses 50 MiB — two 25 MiB files would die on the per-file check.
+expect_local_reject "at most 16" "17 input images are refused before any request" -- \
+  --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
+  --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
+  --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
+  --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
+  --image "$IMG" --prompt x
+expect_local_reject "not a file that exists" "a missing second image is refused before any request" -- \
+  --image "$IMG" --image "$WORK/missing-second.png" --prompt x
+expect_local_reject "supported format" "a bad extension on the second image is refused before any request" -- \
+  --image "$IMG" --image "$NOTIMG" --prompt x
+
+BIG="$WORK/fifteen.png"
+dd if=/dev/zero of="$BIG" bs=1 count=0 seek=15728640 2>/dev/null
+expect_local_reject "15 MiB" "a local file of 15 MiB is refused before any request" -- \
+  --image "$BIG" --prompt x
+
+i=1
+while [ "$i" -le 4 ]; do
+  dd if=/dev/zero of="$WORK/part-$i.png" bs=1 count=0 seek=14680064 2>/dev/null
+  i=$((i + 1))
+done
+expect_local_reject "50 MiB" "local files totalling 50 MiB or more are refused before any request" -- \
+  --image "$WORK/part-1.png" --image "$WORK/part-2.png" \
+  --image "$WORK/part-3.png" --image "$WORK/part-4.png" --prompt x
+
+# 16 is the last accepted count, so an off-by-one `>= 16` fails here.
+i=0
+sixteen_args=()
+while [ "$i" -lt 16 ]; do
+  sixteen_args+=(--image "$IMG")
+  i=$((i + 1))
+done
+out=$(bash "$TARGET" edit "${sixteen_args[@]}" --prompt x --model openai/gpt-image-2 --dry-run 2>&1)
+code=$?
+fields=$(printf '%s' "$out" | grep '^FORM_FIELDS' | head -1)
+if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -q '^INPUT_COUNT 16' &&
+  printf '%s' "$fields" | grep -q '^FORM_FIELDS image\[\]'; then
+  ok "16 input images are accepted"
+else
+  bad "16 images must be accepted (the cap is 16, not 15)" "exit $code $(printf '%s' "$out" | grep -E '^INPUT_COUNT|^ERROR|FORM_FIELDS' | head -2 | tr '\n' ' ')"
+fi
+
+# image[] is an owned field. The '@' prefix would also refuse this value, but
+# the collision check runs first and must do so before a price is printed.
+out=$(bash "$TARGET" edit --image "$IMG" --prompt x --extra-form 'image[]=@/etc/passwd' 2>&1)
+code=$?
+if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qi 'collides' &&
+  ! printf '%s' "$out" | grep -q 'Estimated cost:' &&
+  ! printf '%s' "$out" | grep -q 'Requesting image edit'; then
+  ok "--extra-form image[]=@/etc/passwd is refused before the quote"
+else
+  bad "--extra-form image[] must be refused before any estimate" "exit $code $(printf '%s' "$out" | grep -Ei 'ERROR|Estimated|Requesting' | head -2 | tr '\n' ' ')"
 fi
 
 echo

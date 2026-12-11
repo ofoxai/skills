@@ -255,19 +255,24 @@ fi
 echo
 echo "=== R3(edit): every field the form builder sets from a flag is refused ==="
 
-form_owned=$(grep -oE 'form\+=\((-F|--form-string) "[a-z_]+=' "$TARGET" \
-  | sed -E 's/.*"([a-z_]+)=/\1/' | sort -u)
+# 1.15.0 added image[] and image_url[]. The brackets have to be in the
+# pattern: the old `[a-z_]+` stopped at the first `[` and those two names
+# dropped out of the list the guard is checked against. An unquoted
+# `for k in $form_owned` would also glob `image[]`, so the loop reads lines.
+form_owned=$(grep -oE 'form\+=\((-F|--form-string) "[a-z_]+(\[\])?=' "$TARGET" \
+  | sed -E 's/.*"([a-z_]+(\[\])?)=/\1/' | sort -u)
 owned_count=$(printf '%s\n' "$form_owned" | grep -c .)
 # An extractor that quietly matches nothing would make every loop below
 # vacuous and this whole section green, so the count is asserted first.
-if [ "$owned_count" -eq 9 ]; then
-  pass "the form builder sets 9 fields from flags: $(printf '%s' "$form_owned" | tr '\n' ' ')"
+if [ "$owned_count" -eq 11 ]; then
+  pass "the form builder sets 11 fields from flags: $(printf '%s' "$form_owned" | tr '\n' ' ')"
 else
-  fail "the extraction found $owned_count field(s), expected 9" \
+  fail "the extraction found $owned_count field(s), expected 11" \
     "either a flag was added/removed (update this number and the guard) or the grep stopped matching: $(printf '%s' "$form_owned" | tr '\n' ' ')"
 fi
 
-for k in $form_owned; do
+while IFS= read -r k; do
+  [ -n "$k" ] || continue
   out=$(edt --extra-form "$k=whatever")
   code=$?
   if [ "$code" -eq 1 ] && printf '%s' "$out" | grep -qi 'collides'; then
@@ -276,7 +281,9 @@ for k in $form_owned; do
     fail "--extra-form '$k=...' reached the form" \
       "exit $code — this field is set from a flag, validated there and priced before the form is assembled: $(printf '%s' "$out" | grep -E '^FORM_FIELDS|ERROR' | head -1)"
   fi
-done
+done <<EOF
+$form_owned
+EOF
 
 # The money assertion, in the units of the promise rather than on a proxy for
 # it: `n` multiplies the bill. Asserting "exit 1" alone would stay green if the

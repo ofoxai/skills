@@ -230,8 +230,8 @@ payload.
 
 | Field | Type | Required | `ofox-image.sh edit` flag | Notes |
 |---|---|---|---|---|
-| `image` | file upload | one of these two | `--image PATH` | The primary path, and the one to prefer: it needs no hosting anywhere. Sent as `-F "image=@PATH"`. |
-| `image_url` | string | one of these two | `--image-url URL` | A public URL, or a `data:image/...;base64,...` URI — the data URI was **confirmed accepted at validation** (it got past file handling to the model check, where a deliberately bogus model produced `model_not_found`). Sent as `-F "image_url=<tmpfile"`, never as a command-line value: a base64 data URI of any real photo exceeds `ARG_MAX` and would die locally before the network. |
+| `image` / `image[]` | file upload | at least one input; see below | `--image PATH` (repeatable) | The primary path, and the one to prefer: it needs no hosting anywhere. **One** local file is sent as `-F "image=@PATH"`. **Two or more** inputs, in argument order, are sent as `-F "image[]=@PATH"`. A comma-separated path is not accepted. |
+| `image_url` / `image_url[]` | string | at least one input; see below | `--image-url URL` (repeatable) | A public URL, or a `data:image/...;base64,...` URI — the data URI was **confirmed accepted at validation** (it got past file handling to the model check, where a deliberately bogus model produced `model_not_found`). **One** URL is sent as `-F "image_url=<tmpfile"`. **Two or more** inputs use `-F "image_url[]=<tmpfile"`. Never a command-line value: a base64 data URI of any real photo exceeds `ARG_MAX` and would die locally before the network. |
 | `model` | string | yes | `--model` (optional flag) | Optional flag, required API field — the script resolves one from `MODEL_CHAIN` **against the edits endpoint** when it is omitted. Which models can edit is not a list in this repo; see below. |
 | `prompt` | string | required by the script | `--prompt` | Whether the API requires it is **untested and deliberately so**: the only way to find out is to send an edit without one, and on this endpoint anything not rejected renders and bills. |
 | `quality` | string | no | `--quality` | Not required here, unlike generations. Omitting it returned `"quality": "low"`. **Not validated upstream** — see the warning below. |
@@ -245,6 +245,23 @@ Input formats are enumerated by the API's own refusal of a `text/plain`
 upload: *"Supported file formats are 'image/jpeg', 'image/png', and
 'image/webp'."* That is the API enumerating its own set, which is the only
 basis on which the script keeps a local copy of it.
+
+**One input keeps the singular field. More than one uses the array field, in
+argument order.** `--image` and `--image-url` both append, and a later flag
+does not replace an earlier one. Mixing them is two references, not a
+conflict: `--image A --image-url U --image B` sends `image[]`, then
+`image_url[]`, then `image[]`. Repeating the singular name `image` is not
+used, because a second part with an owned name is one the server may keep
+only one of.
+
+Refused locally, before any request: zero images; more than 16; a local file
+at or over 15 MiB; local files together at or over 50 MiB. URLs and `data:`
+URIs are not in the 50 MiB sum — their bytes are not known until the server
+fetches them. 16 and 15 MiB are the published limits this client enforces.
+This repo has not captured an Ofox 400 for exceeding them, and this endpoint
+renders what it does not reject, so the cap is applied here. An edit that
+uploads more than one image is not priced from the single-image anchors; the
+dry run says the cost cannot be predicted. See `references/pricing.md`.
 
 ### `--extra-form` is for extra FIELDS, and since 1.14.0 only for fields
 
@@ -262,16 +279,20 @@ the request):
 upload any file the user can read to whatever `API_BASE` points at. The field
 name did not matter, so the fix is on the value, not on a list of field names.
 
-This does **not** touch the script's own uploads: `-F "image=@PATH"` and
-`-F "image_url=<TEMPFILE"` are built from `--image` / `--image-url`, which are
-validated paths the script chose, and both are asserted still working in
-`references/test/keyguard.test.sh`. An ordinary pair — `k=user@example.com`,
-`k=a<b`, `k=` — is unaffected; only a value *starting* with the character is.
+This does **not** touch the script's own uploads: `-F "image=@PATH"`,
+`-F "image[]=@PATH"`, `-F "image_url=<TEMPFILE"` and
+`-F "image_url[]=<TEMPFILE"` are built from `--image` / `--image-url`, which
+are validated paths the script chose, and the singular forms are asserted
+still working in `references/test/keyguard.test.sh`. An ordinary pair —
+`k=user@example.com`, `k=a<b`, `k=` — is unaffected; only a value *starting*
+with the character is.
 
 The **key** is narrowed too, for the same reason `--extra-json` is on the
-generations side: `image`, `image_url`, `model`, `prompt`, `quality`, `size`,
-`n`, `output_format` and `background` all have flags, and every one of them is
-refused here. A second multipart part with an owned name is not a harmless
+generations side: `image`, `image_url`, `image[]`, `image_url[]`, `model`,
+`prompt`, `quality`, `size`, `n`, `output_format` and `background` are fields
+this script sets itself, and every one of them is refused here. The array
+names are on that list so a second reference cannot be smuggled in after a
+single-image quote. A second multipart part with an owned name is not a harmless
 duplicate — the server picks one of the two, the value that arrived this way
 skipped the flag's validation, and it is appended **after**
 `print_edit_estimate` has already been computed from the flags. `--extra-form

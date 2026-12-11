@@ -2,11 +2,11 @@
 name: image-edit
 description: Requires OFOX_API_KEY — create one at https://app.ofox.ai. Change one thing in an image you already have and leave the rest of the picture alone — swap the background, recolour a part, remove or add an object, clean up a photo — from a local jpeg/png/webp file. Delegates to ofox-image-core's `edit` subcommand (POST /v1/images/edits, one synchronous request), prices the job with --dry-run before spending, and reports the real token cost including the uploaded picture, which is billed. Use when a user hands over an image and asks for a change to it, e.g. "change the background of this photo to a beach and keep the person unchanged", "make this button green", "remove the car in the background", or "put this product on a plain white background". Do not use to draw a new image from a text description with no input picture (that is ofox-image-core's `generate`), to produce a set of several images to choose between (see product-image), or to turn a photo into video (see seedance-product-video or seedance-ad-creative). Editing the content of an existing video — "change the background of my clip, keep the product" — has no route here and none in the video API either (measured; the mode field an edit would use is accepted and silently ignored, so nothing errors); this skill edits a single still, and routing such a request to a video skill generates brand-new footage instead of changing theirs.
 license: MIT
-version: "1.1.2"
+version: "1.1.3"
 homepage: https://github.com/ofoxai/skills/tree/main/skills/image-edit
 metadata:
   author: ofoxai
-  version: "1.1.2"
+  version: "1.1.3"
   openclaw:
     requires:
       env: [OFOX_API_KEY]
@@ -431,7 +431,7 @@ and the result is a thumbnail, not by reflex.
 
 | Parameter | Default | Why |
 |---|---|---|
-| `--image` | a **local file path** | The primary route and the one that needs no hosting. `--image-url` takes a public URL or a `data:` URI; pass exactly one of the two, and the script rejects both together |
+| `--image` | a **local file path** | The primary route and the one that needs no hosting. This scenario still defaults to one picture being changed. A second reference repeats `--image` (or `--image-url`); argument order is the prompt's first image, then the second. Limits and the wire format live in `ofox-image-core` |
 | `--model` | **omit it** | `ofox-image-core` resolves the chain against the edits endpoint and reports any fallback. Pass one only when the user named one |
 | `--quality` | **omit it** | Not required on this endpoint, unlike `generate`. Omitting it returned `"quality": "low"` on the measured runs. And since this endpoint does not validate the value, an omitted flag cannot be a typo |
 | `--size` | **omit it** | Whether it is honoured here is untested. The output's shape comes from the input's — crop the source, or use `--target-aspect` |
@@ -610,7 +610,7 @@ The ones that come up:
 | Code | Meaning | What to do |
 |---|---|---|
 | `0` | Success, **or** a `--dry-run` that spent nothing | Read `STATUS` to tell them apart |
-| `1` | Parameter rejected locally, no network call, nothing billed | Fix the flag and retry freely. A file that is not jpeg/png/webp, `--image` plus `--image-url`, a `--quality` typo, `--n` on a model that refuses it, and **a `--model` that does not serve the edits endpoint** all land here — the script checks that against the same live `supported_endpoints` field the API decides on |
+| `1` | Parameter rejected locally, no network call, nothing billed | Fix the flag and retry freely. A file that is not jpeg/png/webp, a local file at or over 15 MiB, more than 16 inputs, local files together at or over 50 MiB, a `--quality` typo, `--n` on a model that refuses it, and **a `--model` that does not serve the edits endpoint** all land here — the script checks that against the same live `supported_endpoints` field the API decides on. Passing `--image` together with `--image-url` is not a rejection |
 | `2` | Environment problem — `curl`/`jq`/`OFOX_API_KEY` missing, or `ffmpeg`/`ffprobe` missing while `--target-aspect` was passed | Ask the user to fix it; `check` reports the same. Nothing was attempted |
 | `3` | The API rejected it, the response couldn't be parsed, or a `--target-aspect` target couldn't be met by the file that came back | Read the upstream message. `endpoint_not_supported` and `model_not_found` reach here only when the local catalog check was skipped or fell back to a snapshot, and are free rejections either way; a crop that couldn't be met means **the image was generated and billed** and is on disk at the `-uncropped` path |
 | `4` | `--out-dir` could not be created or entered | Caught before any network call. Fix the path and retry — no money was spent finding out |
@@ -634,7 +634,7 @@ untouched bytes are kept beside it as `<name>-uncropped.<ext>`, reported as
 | Symptom | Cause | Fix |
 |---|---|---|
 | Exit `1`, "does not look like a supported format" | The endpoint enumerates exactly three: jpeg, png, webp — its own wording from a real rejection | Convert first (`ffmpeg -i in.gif out.png`) and re-run. Nothing was submitted |
-| Exit `1`, both `--image` and `--image-url` | Exactly one input is allowed | Drop one. The local file is the better route when you have it |
+| The prompt names a second reference image | This scenario still edits one picture; a second file is another input, kept in order | Repeat `--image` (or `--image-url`). Argument order is the prompt's first image, then the second. Details are in `ofox-image-core` |
 | Exit `1` on `--n` | The chosen model refuses `n` outright — `google/gemini-3.1-flash-image` does, even at `n: 1` | Omit `--n`, or pin a model whose catalog entry advertises it. Free to fix; nothing was submitted |
 | Exit `1`, "exists but does not serve /v1/images/edits" | A `--model` that cannot edit, caught locally against the catalog's `supported_endpoints`. Nothing submitted | `models --endpoint edits` lists the ones that can. This is why `--model` should usually be omitted. Reaching the API instead returns `endpoint_not_supported` — also free, fired before any parameter is looked at |
 | Exit `3`, `model_not_found` | The model id does not exist and the local check didn't catch it (snapshot fallback, or validation skipped) | Check the id against `models`. Nothing billed |
