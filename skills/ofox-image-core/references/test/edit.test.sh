@@ -95,6 +95,10 @@ expect_reject() {
     FAIL=$((FAIL + 1))
     return
   fi
+  # A size check that ran after print_edit_estimate would still exit 1,
+  # and the user would have been shown a price for a request the script
+  # then refuses to send. So a local rejection must come before the quote
+  # and before the network call.
   if printf '%s' "$out" | grep -q 'Estimated cost:' ||
     printf '%s' "$out" | grep -q 'Requesting image edit'; then
     printf 'FAIL  %s\n      exit 1, but a quote or a request was started\n      output: %s\n' \
@@ -104,14 +108,6 @@ expect_reject() {
   fi
   printf 'ok    %s\n' "$desc"
   PASS=$((PASS + 1))
-}
-
-# Same contract as expect_reject, and also that the refusal is above both the
-# quote and the network call. A size check that ran after print_edit_estimate
-# would still exit 1, and the user would have been shown a price for a request
-# the script then refuses to send.
-expect_local_reject() {
-  expect_reject "$@"
 }
 
 ok() {
@@ -410,20 +406,20 @@ fi
 # Local refusals, all before a quote and before a request. The per-file cap
 # fires before the total, so the 50 MiB case is four files under 15 MiB whose
 # sum crosses 50 MiB — two 25 MiB files would die on the per-file check.
-expect_local_reject "at most 16" "17 input images are refused before any request" -- \
+expect_reject "at most 16" "17 input images are refused before any request" -- \
   --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
   --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
   --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
   --image "$IMG" --image "$IMG" --image "$IMG" --image "$IMG" \
   --image "$IMG" --prompt x
-expect_local_reject "not a file that exists" "a missing second image is refused before any request" -- \
+expect_reject "not a file that exists" "a missing second image is refused before any request" -- \
   --image "$IMG" --image "$WORK/missing-second.png" --prompt x
-expect_local_reject "supported format" "a bad extension on the second image is refused before any request" -- \
+expect_reject "supported format" "a bad extension on the second image is refused before any request" -- \
   --image "$IMG" --image "$NOTIMG" --prompt x
 
 BIG="$WORK/fifteen.png"
 dd if=/dev/zero of="$BIG" bs=1 count=0 seek=15728640 2>/dev/null
-expect_local_reject "15 MiB" "a local file of 15 MiB is refused before any request" -- \
+expect_reject "15 MiB" "a local file of 15 MiB is refused before any request" -- \
   --image "$BIG" --prompt x
 
 i=1
@@ -431,7 +427,7 @@ while [ "$i" -le 4 ]; do
   dd if=/dev/zero of="$WORK/part-$i.png" bs=1 count=0 seek=14680064 2>/dev/null
   i=$((i + 1))
 done
-expect_local_reject "50 MiB" "local files totalling 50 MiB or more are refused before any request" -- \
+expect_reject "50 MiB" "local files totalling 50 MiB or more are refused before any request" -- \
   --image "$WORK/part-1.png" --image "$WORK/part-2.png" \
   --image "$WORK/part-3.png" --image "$WORK/part-4.png" --prompt x
 
@@ -450,6 +446,45 @@ if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -q '^INPUT_COUNT 16' &&
   ok "16 input images are accepted"
 else
   bad "16 images must be accepted (the cap is 16, not 15)" "exit $code $(printf '%s' "$out" | grep -E '^INPUT_COUNT|^ERROR|FORM_FIELDS' | head -2 | tr '\n' ' ')"
+fi
+
+# A path with a comma or a semicolon must reach the network. Unquoted, curl
+# reads those characters as its own -F syntax: the comma dies with curl exit
+# 26 and the semicolon with "option -F: is badly used", both before a
+# request. The base is unroutable, so a path that does reach curl dies on
+# connect with exit 5 instead — that is the pass condition. A plain path is
+# the control.
+COMMA_DIR="$WORK/a,b"
+mkdir "$COMMA_DIR"
+cp "$IMG" "$COMMA_DIR/p.png"
+cp "$IMG" "$COMMA_DIR/x;y.png"
+for odd in "$COMMA_DIR/p.png" "$COMMA_DIR/x;y.png"; do
+  for form in one two; do
+    if [ "$form" = one ]; then
+      out=$(bash "$TARGET" edit --image "$odd" --prompt x --model openai/gpt-image-2 \
+        --out-dir "$WORK/out" 2>&1)
+      code=$?
+      desc="a path with a comma or semicolon uploads: one image, $(basename "$odd")"
+    else
+      out=$(bash "$TARGET" edit --image "$IMG" --image "$odd" --prompt x \
+        --model openai/gpt-image-2 --out-dir "$WORK/out" 2>&1)
+      code=$?
+      desc="a path with a comma or semicolon uploads: two images, $(basename "$odd")"
+    fi
+    if [ "$code" -eq 5 ] && ! printf '%s' "$out" | grep -q 'curl exit 26'; then
+      ok "$desc"
+    else
+      bad "$desc" "exit $code, expected 5 (reached curl, could not connect): $(printf '%s' "$out" | grep -iE 'error|curl' | head -1)"
+    fi
+  done
+done
+out=$(bash "$TARGET" edit --image "$IMG" --prompt x --model openai/gpt-image-2 \
+  --out-dir "$WORK/out" 2>&1)
+code=$?
+if [ "$code" -eq 5 ]; then
+  ok "control: a plain path still reaches the network (exit 5)"
+else
+  bad "control: a plain path must still reach the network" "exit $code: $(printf '%s' "$out" | head -2 | tr '\n' ' ')"
 fi
 
 # image[] is an owned field. The '@' prefix would also refuse this value, but

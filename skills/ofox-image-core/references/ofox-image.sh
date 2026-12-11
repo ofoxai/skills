@@ -137,9 +137,9 @@
 #                          only — the API enumerates exactly those three.
 #                          One file sends the field `image`. Two or more send
 #                          `image[]`, in the order the flags were written.
-#                          There is no comma-separated form: a path can
-#                          contain a comma. At most EDIT_MAX_IMAGES, each
-#                          under 15 MiB, together under 50 MiB.
+#                          Each path is one --image. There is no
+#                          comma-separated form. At most EDIT_MAX_IMAGES,
+#                          each under 15 MiB, together under 50 MiB.
 #   --image-url URL      repeatable, and it mixes with --image in argument
 #                          order. A public URL, or a data:image/...;base64,...
 #                          URI. Confirmed accepted at validation 2026-09-15
@@ -207,7 +207,7 @@
 #                          value), which made this flag a way to upload any
 #                          file the user can read. Refused since 1.14.0; every
 #                          ordinary key=value pair is unaffected, and the
-#                          script's own -F "image=@PATH" comes from --image,
+#                          script's own -F "image=@\"PATH\"" comes from --image,
 #                          not from here. Every OTHER field this script sets
 #                          goes through curl's --form-string, which has no
 #                          such prefixes — so a --prompt that opens with '@'
@@ -2795,7 +2795,7 @@ cmd_edit() {
     # at. The field itself stays available; only the two curl prefixes are
     # refused, so every ordinary key=value pair is untouched.
     #
-    # The script's own -F "image=@PATH" / -F "image[]=@PATH" /
+    # The script's own -F "image=@\"PATH\"" / -F "image[]=@\"PATH\"" /
     # -F "image_url=<TEMPFILE" / -F "image_url[]=<TEMPFILE" are
     # built from --image / --image-url, which are validated paths this
     # function chose. They do not come through here.
@@ -2873,7 +2873,9 @@ cmd_edit() {
   # curl argument pairs, built once and used by both --dry-run (to print) and
   # the real call (to send). Two spellings matter here and are not
   # interchangeable:
-  #   -F "image=@PATH"        attach the file at PATH as an upload
+  #   -F "image=@\"PATH\""    attach the file at PATH as an upload (the
+  #                          filename is quoted so a comma or a semicolon
+  #                          in the path is not read as curl syntax)
   #   -F "image_url=<PATH"    read the FIELD VALUE out of PATH
   # The second is what keeps a data: URI off the command line. A base64 data
   # URI of any real photo runs past this machine's ARG_MAX (1,048,576 bytes)
@@ -2905,10 +2907,20 @@ cmd_edit() {
     kind="${input_kinds[$i]}"
     val="${input_values[$i]}"
     if [ "$kind" = "file" ]; then
+      # The filename is quoted for curl. Unquoted, -F "image=@PATH" treats a
+      # comma or a semicolon in PATH as curl syntax: a path with a comma
+      # dies with curl exit 26 before any request, and an unquoted
+      # ";something" makes curl refuse the option outright.
+      # Measured on curl 8.7.1 against a local listener: with the quotes
+      # the request body is identical to the unquoted one for a plain
+      # path, and a comma, a semicolon, a double quote and a backslash in
+      # the name all reach the server as part of the name.
+      # The form test extracts these literals; keep the field names as they
+      # are written here.
       if [ "$input_count" -eq 1 ]; then
-        form+=(-F "image=@$val")
+        form+=(-F "image=@\"$val\"")
       else
-        form+=(-F "image[]=@$val")
+        form+=(-F "image[]=@\"$val\"")
       fi
     else
       tmpf="$(mktemp "${TMPDIR:-/tmp}/ofox-edit-url.XXXXXX")" || tmpf=""

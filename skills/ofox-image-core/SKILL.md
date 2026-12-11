@@ -644,15 +644,19 @@ the picture on the internet first.
 **One image is the usual call, and its command does not change.** Repeat
 `--image` or `--image-url` when the prompt names more than one picture.
 Argument order is the prompt's first image, second image, and so on:
-`--image A.png --image-url U --image B.png` sends A, then U, then B. A
-comma-separated list is not a way to pass several paths — a path may itself
-contain a comma.
+`--image A.png --image-url U --image B.png` sends A, then U, then B. Each
+path is its own `--image`; there is no comma-separated form.
 
 One input still sends the field `image` or `image_url`, which is the wire
 format every measured single-image edit used. Two or more send `image[]` and
 `image_url[]` in that same order. Repeating the singular field name is not
 the same request: a second part with an owned name is one the server may keep
 only one of, and the other reference would be dropped without an error.
+
+The only multi-image run on record used two local files. A URL in a
+multi-image request, including `image_url[]` and a mix of local files and
+URLs, is built and ordered by the script but has not been run against Ofox.
+Dry-run it first and treat the first real run as unverified.
 
 Refused locally, before any request, exit `1`:
 

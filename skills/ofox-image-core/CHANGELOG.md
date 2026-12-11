@@ -20,12 +20,21 @@ uses it is billed without the checks this file exists to keep.
   anchor. Do not change an existing one-image command.
 - **Passing both `--image` and `--image-url` used to exit 1.** It is now two
   ordered inputs. `--image A.png --image-url U --image B.png` sends A, then
-  U, then B. There is no comma-separated list: a path can contain a comma.
+  U, then B. Each path is its own `--image`; there is no comma-separated
+  form.
+- **A local path with a comma or a semicolon now uploads.** The upload
+  path is quoted for curl. Unquoted, a path with a comma failed with curl
+  exit 26 before any request, so the file was never sent and nothing was
+  billed; this affected one-image edits before this release too. A
+  request body for a plain path is unchanged.
 - **Two or more images use `image[]` and `image_url[]`, in that argument
   order.** Repeating the singular field name is not the same request — a
   second part with an owned name is one the server may keep only one of,
   which would drop a reference without an error. The array names are the
   multipart field names, not new flags.
+- **Only the two-local-file form is on record.** The one multi-image run
+  used two local files. `image_url[]` and a mix of local files and URLs
+  are built and ordered by the script and have not been run against Ofox.
 - **Refused locally, before any request** (exit 1): no image, more than 16
   images, a local file at or over 15 MiB, or local files together at or over
   50 MiB. URLs and `data:` URIs are not in that sum — their size is not known

@@ -634,7 +634,6 @@ untouched bytes are kept beside it as `<name>-uncropped.<ext>`, reported as
 | Symptom | Cause | Fix |
 |---|---|---|
 | Exit `1`, "does not look like a supported format" | The endpoint enumerates exactly three: jpeg, png, webp — its own wording from a real rejection | Convert first (`ffmpeg -i in.gif out.png`) and re-run. Nothing was submitted |
-| The prompt names a second reference image | This scenario still edits one picture; a second file is another input, kept in order | Repeat `--image` (or `--image-url`). Argument order is the prompt's first image, then the second. Details are in `ofox-image-core` |
 | Exit `1` on `--n` | The chosen model refuses `n` outright — `google/gemini-3.1-flash-image` does, even at `n: 1` | Omit `--n`, or pin a model whose catalog entry advertises it. Free to fix; nothing was submitted |
 | Exit `1`, "exists but does not serve /v1/images/edits" | A `--model` that cannot edit, caught locally against the catalog's `supported_endpoints`. Nothing submitted | `models --endpoint edits` lists the ones that can. This is why `--model` should usually be omitted. Reaching the API instead returns `endpoint_not_supported` — also free, fired before any parameter is looked at |
 | Exit `3`, `model_not_found` | The model id does not exist and the local check didn't catch it (snapshot fallback, or validation skipped) | Check the id against `models`. Nothing billed |

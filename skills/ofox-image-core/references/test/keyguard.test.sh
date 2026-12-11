@@ -209,7 +209,7 @@ done
 # --extra-form, so they must be unaffected by the rule above.
 out=$(edt)
 if [ $? -eq 0 ] && printf '%s' "$out" | grep -q '^FORM_FIELDS image '; then
-  pass "the script's own image upload (-F image=@PATH) still happens"
+  pass "the script's own image upload (-F image=@\"PATH\") still happens"
 else
   fail "the R4 rule wounded the real upload path" "$(printf '%s' "$out" | grep -E '^FORM_FIELDS|ERROR' | head -1)"
 fi

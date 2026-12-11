@@ -11,10 +11,12 @@ Three sentences said `ofox-image-core`'s script refuses `--image` together
 with `--image-url`, and told the caller to drop one of them. That was true
 through `ofox-image-core` 1.14.0 and is false in 1.15.0: repeating either
 flag sends another reference image, and argument order is the prompt's first
-image, then the second. The defaults table, the exit `1` row and the failure
-mode that said "exactly one input is allowed" now say that. Limits (16
-images, 15 MiB each, 50 MiB of local files together) and the wire format
-stay in `ofox-image-core`; they are not restated as a second contract here.
+image, then the second. The defaults table and the failure mode that said
+"exactly one input is allowed" now say that. The exit `1` row lists the
+limits `ofox-image-core` enforces (16 images, 15 MiB each, 50 MiB of local
+files together) so that a local rejection there is not mistaken for a
+network error; the numbers themselves, and the wire format, stay in
+`ofox-image-core` and are not restated as a second contract here.
 
 **What a caller has to do differently:** when the user supplies a second
 reference, repeat `--image` instead of dropping it. A one-image edit is the

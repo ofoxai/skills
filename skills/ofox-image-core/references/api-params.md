@@ -230,7 +230,7 @@ payload.
 
 | Field | Type | Required | `ofox-image.sh edit` flag | Notes |
 |---|---|---|---|---|
-| `image` / `image[]` | file upload | at least one input; see below | `--image PATH` (repeatable) | The primary path, and the one to prefer: it needs no hosting anywhere. **One** local file is sent as `-F "image=@PATH"`. **Two or more** inputs, in argument order, are sent as `-F "image[]=@PATH"`. A comma-separated path is not accepted. |
+| `image` / `image[]` | file upload | at least one input; see below | `--image PATH` (repeatable) | The primary path, and the one to prefer: it needs no hosting anywhere. **One** local file is sent as `-F "image=@\"PATH\""`. **Two or more** inputs, in argument order, are sent as `-F "image[]=@\"PATH\""`. The filename is quoted because curl reads a comma or a semicolon in an unquoted path as syntax. There is no comma-separated form: each path is its own `--image`. |
 | `image_url` / `image_url[]` | string | at least one input; see below | `--image-url URL` (repeatable) | A public URL, or a `data:image/...;base64,...` URI — the data URI was **confirmed accepted at validation** (it got past file handling to the model check, where a deliberately bogus model produced `model_not_found`). **One** URL is sent as `-F "image_url=<tmpfile"`. **Two or more** inputs use `-F "image_url[]=<tmpfile"`. Never a command-line value: a base64 data URI of any real photo exceeds `ARG_MAX` and would die locally before the network. |
 | `model` | string | yes | `--model` (optional flag) | Optional flag, required API field — the script resolves one from `MODEL_CHAIN` **against the edits endpoint** when it is omitted. Which models can edit is not a list in this repo; see below. |
 | `prompt` | string | required by the script | `--prompt` | Whether the API requires it is **untested and deliberately so**: the only way to find out is to send an edit without one, and on this endpoint anything not rejected renders and bills. |
@@ -253,6 +253,10 @@ conflict: `--image A --image-url U --image B` sends `image[]`, then
 `image_url[]`, then `image[]`. Repeating the singular name `image` is not
 used, because a second part with an owned name is one the server may keep
 only one of.
+
+The one multi-image run on record (see `references/pricing.md`) used two
+local files. `image_url[]`, and a request that mixes local files and URLs,
+are built and ordered by the script but **untested against Ofox**.
 
 Refused locally, before any request: zero images; more than 16; a local file
 at or over 15 MiB; local files together at or over 50 MiB. URLs and `data:`
@@ -279,8 +283,8 @@ the request):
 upload any file the user can read to whatever `API_BASE` points at. The field
 name did not matter, so the fix is on the value, not on a list of field names.
 
-This does **not** touch the script's own uploads: `-F "image=@PATH"`,
-`-F "image[]=@PATH"`, `-F "image_url=<TEMPFILE"` and
+This does **not** touch the script's own uploads: `-F "image=@\"PATH\""`,
+`-F "image[]=@\"PATH\""`, `-F "image_url=<TEMPFILE"` and
 `-F "image_url[]=<TEMPFILE"` are built from `--image` / `--image-url`, which
 are validated paths the script chose, and the singular forms are asserted
 still working in `references/test/keyguard.test.sh`. An ordinary pair —
